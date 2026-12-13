@@ -1,0 +1,2 @@
+# Intentionally empty: exists so actions/setup-python `cache: pip`
+# does not fail when a job ships no Python dependencies.
