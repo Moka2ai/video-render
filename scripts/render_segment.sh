@@ -26,6 +26,18 @@ SEG_START="${SEG_START:?SEG_START not set}"
 SEG_END="${SEG_END:?SEG_END not set}"
 OUT_DIR="${OUT_DIR:-out}"
 mkdir -p "$OUT_DIR"
+
+# Warm the pip/npm caches so setup-python/setup-node post steps can save
+# them. Their cache-save fails the whole job if the cache dir never existed
+# (pip/npm never ran) — that killed smoke run #2 after segments uploaded.
+# Harmless if pip/npm are missing; never fails the render.
+mkdir -p ~/.cache/pip ~/.npm 2>/dev/null || true
+if command -v python3 >/dev/null 2>&1; then
+  python3 -m pip install -q --disable-pip-version-check packaging \
+    >/dev/null 2>&1 || true
+  mkdir -p "$(python3 -m pip cache dir 2>/dev/null || echo ~/.cache/pip)" \
+    2>/dev/null || true
+fi
 printf -v SEG_OUT '%s/segment_%03d.mp4' "$OUT_DIR" "$SEG_INDEX"
 export SEG_OUT SEG_START SEG_END SEG_INDEX
 export SEG_START_FRAME="${SEG_START_FRAME:-0}"
