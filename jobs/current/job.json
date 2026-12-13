@@ -1,1 +1,21 @@
-{"audio":{"loudnorm":false,"mode":"segment"},"duration":6,"encode":{"crf":20,"preset":"veryfast"},"ffmpeg":{"script":"jobs/current/build_segment.sh"},"fps":30,"height":1920,"name":"smoke-test","output":"smoke_final.mp4","segments":3,"type":"ffmpeg","width":1080}
+{
+  "name": "smoke-test-2",
+  "type": "ffmpeg",
+  "duration": 6,
+  "fps": 30,
+  "width": 1080,
+  "height": 1920,
+  "segments": 3,
+  "ffmpeg": {
+    "script": "jobs/current/build_segment.sh"
+  },
+  "audio": {
+    "mode": "segment",
+    "loudnorm": false
+  },
+  "encode": {
+    "crf": 20,
+    "preset": "veryfast"
+  },
+  "output": "smoke_final.mp4"
+}
