@@ -1,0 +1,1 @@
+{"audio":{"loudnorm":false,"mode":"segment"},"duration":6,"encode":{"crf":20,"preset":"veryfast"},"ffmpeg":{"script":"jobs/current/build_segment.sh"},"fps":30,"height":1920,"name":"smoke-test","output":"smoke_final.mp4","segments":3,"type":"ffmpeg","width":1080}
