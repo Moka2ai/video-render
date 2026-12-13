@@ -1,0 +1,181 @@
+# Cloud video render pipeline for Yahia's videos.
+#
+# Copy to .github/workflows/render.yml in the render repo (submit_job.py
+# --init does this). A job is a folder jobs/<name>/ containing job.json
+# plus assets; pushing a job.json (or manual dispatch) renders it:
+#   plan -> N parallel segment renders (matrix) -> merge -> final artifact.
+#
+# FREE ONLY: standard runners, no paid GPU/subscription. Public repo =
+# 4 vCPU / 16 GB, unlimited minutes; private repo = 2 vCPU / 8 GB, 2,000
+# free Linux minutes/month. No GPU on free runners (Three.js uses
+# SwiftShader software rendering, parallelised).
+#
+# Deletion policy (Yahia's requirement): jobs are pushed on a temporary
+# render/* branch; artifacts expire after 1 day; after the final video is
+# downloaded and verified locally, submit_job.py deletes the artifacts,
+# the workflow run, and the temporary branch from GitHub.
+name: render-video
+
+"on":
+  workflow_dispatch:
+    inputs:
+      job_path:
+        description: Path to job.json
+        required: true
+        default: jobs/current/job.json
+      segments:
+        description: Override segment count (0 = from job.json)
+        required: false
+        default: "0"
+  push:
+    # Temporary job branches only — assets never land on main, and the
+    # branch is deleted after delivery (see submit_job.py cleanup).
+    branches:
+      - "render/**"
+    paths:
+      - "jobs/**/job.json"
+
+# One render at a time per job folder; newer push cancels the older run.
+concurrency:
+  group: render-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  JOB_PATH: ${{ inputs.job_path || 'jobs/current/job.json' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      job_name: ${{ steps.plan.outputs.job_name }}
+      output: ${{ steps.plan.outputs.output }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Plan segments
+        id: plan
+        run: >
+          python3 scripts/plan_segments.py "$JOB_PATH"
+          --segments "${{ inputs.segments || 0 }}"
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350  # hard cap is 360 (6h) per job on free runners
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache apt packages (ffmpeg, fonts)
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-${{ runner.os }}-ffmpeg-fonts-v1
+
+      - name: Install ffmpeg and fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto fonts-noto-cjk \
+            fonts-noto-color-emoji > /dev/null
+          ffmpeg -version | head -1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # Only needed for threejs jobs; harmless (cached) for ffmpeg jobs.
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
+
+      - name: Install project dependencies (if present)
+        run: |
+          for d in $(find jobs -maxdepth 3 -name package.json -printf '%h\n' | sort -u); do
+            echo "npm ci in $d"
+            (cd "$d" && npm ci --no-audit --no-fund)
+          done
+          for r in $(find jobs -maxdepth 3 -name requirements.txt | sort -u); do
+            pip install -q -r "$r"
+          done
+          # Chromium for headless Three.js (SwiftShader). Skip if cached.
+          if find jobs -maxdepth 3 -name package.json | grep -q .; then
+            npx --yes playwright@latest install --with-deps chromium || \
+              npx --yes playwright@latest install chromium
+          fi
+
+      - name: Render segment ${{ matrix.index }}
+        env:
+          JOB_JSON: ${{ env.JOB_PATH }}
+          SEG_INDEX: ${{ matrix.index }}
+          SEG_START: ${{ matrix.start }}
+          SEG_END: ${{ matrix.end }}
+          SEG_START_FRAME: ${{ matrix.start_frame }}
+          SEG_END_FRAME: ${{ matrix.end_frame }}
+          OUT_DIR: out
+        run: bash scripts/render_segment.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: segment-${{ matrix.index }}
+          path: out/segment_*.mp4
+          retention-days: 1
+          if-no-files-found: error
+
+  merge:
+    needs: [plan, render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg > /dev/null
+
+      - name: Download segments
+        uses: actions/download-artifact@v4
+        with:
+          pattern: segment-*
+          path: segments
+          merge-multiple: true
+
+      - name: Merge and mux audio
+        env:
+          JOB_JSON: ${{ env.JOB_PATH }}
+          SEG_DIR: segments
+          OUT_DIR: out
+        run: bash scripts/merge_segments.sh
+
+      - name: Upload final video
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.job_name }}-final
+          path: out/${{ needs.plan.outputs.output }}
+          # Shortest retention GitHub allows; submit_job.py downloads,
+          # verifies, then deletes run+artifacts+branch right away.
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Summary
+        run: |
+          {
+            echo "## Render complete: ${{ needs.plan.outputs.job_name }}"
+            echo "Download **${{ needs.plan.outputs.job_name }}-final** from this run's artifacts."
+            ls -lh out/
+          } >> "$GITHUB_STEP_SUMMARY"
